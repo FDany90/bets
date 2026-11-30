@@ -3141,6 +3141,35 @@ function opcionesCuenta(selId) {
       .map((c) => `<option value="${c.id}" ${c.id === selId ? "selected" : ""}>${esc(c.nombre)}</option>`).join("");
 }
 
+// Renombra un cajero/cuenta. Como apuestas.cajera guarda el NOMBRE (no es FK),
+// también se actualizan las apuestas y los snapshots de transferencias con el
+// nombre viejo, para no romper el saldo ni las estadísticas.
+async function renombrarCajera(id) {
+  if (!sb) { alert("Primero configurá Supabase en config.js"); return; }
+  const c = state.cajeras.find((x) => x.id === id);
+  if (!c) return;
+  const actual = c.nombre;
+  const nuevo = (prompt("Nuevo nombre:", actual) || "").trim();
+  if (!nuevo || nuevo === actual) return;
+  if (state.cajeras.some((x) => x.id !== id && (x.nombre || "").toLowerCase() === nuevo.toLowerCase())) {
+    alert("Ya existe un cajero/cuenta con ese nombre."); return;
+  }
+  setBusy(true);
+  try {
+    const r = await sb.from("cajeras").update({ nombre: nuevo }).eq("id", id);
+    if (r.error) { alert("Error: " + r.error.message); return; }
+    // apuestas.cajera = nombre (no FK): actualizar las del nombre viejo.
+    await sb.from("apuestas").update({ cajera: nuevo }).eq("cajera", actual);
+    // transferencias: snapshots de nombre por id (cosmético; se ignora si falla).
+    await sb.from("transferencias").update({ origen_nombre: nuevo }).eq("origen_id", id);
+    await sb.from("transferencias").update({ destino_nombre: nuevo }).eq("destino_id", id);
+  } finally {
+    setBusy(false);
+  }
+  await cargarTodo();
+  render();
+}
+
 function viewConfig() {
   const casas = state.casas.map((c) => `<div class="cajera-cfg">
     <span class="cajera-cfg-nombre">${esc(c.nombre)}<span class="muted">${c.tiene_cajeras ? " · 💰 cajeras" : ""}${c.permite_gratis ? " · 🎁 gratis" : ""}</span></span>
@@ -3149,6 +3178,7 @@ function viewConfig() {
   </div>`).join("");
   const cajeras = state.cajeras.map((c) => `<div class="cajera-cfg">
     <span class="cajera-cfg-nombre">${esc(c.nombre)}</span>
+    <button class="btn-ghost btn-sm" data-rename-cajera="${c.id}" title="Editar nombre">✏️</button>
     ${esCuenta(c) ? `<span class="muted">sin casino</span>` : `<select data-casa-cajera="${c.id}">${opcionesCasaCajera(c.casa_id)}</select>`}
     <label class="muted" style="display:flex;align-items:center;gap:6px;white-space:nowrap" title="Marcar como cuenta (persona, no apuesta)"><input type="checkbox" data-cuenta-cajera="${c.id}" ${esCuenta(c) ? "checked" : ""} style="width:auto" /> 👤 cuenta</label>
     ${esCuenta(c) ? "" : `<label class="muted" style="display:flex;align-items:center;gap:6px;white-space:nowrap" title="Si está tildado, aparece al cargar apuestas"><input type="checkbox" data-activo-cajera="${c.id}" ${esActivo(c) ? "checked" : ""} style="width:auto" /> ✅ apuestas</label>`}
@@ -3306,6 +3336,7 @@ function bindConfig() {
     if (error) { alert("Error: " + error.message); return; }
     await cargarTodo(); render();
   }));
+  $$("[data-rename-cajera]").forEach((b) => b.addEventListener("click", () => renombrarCajera(b.dataset.renameCajera)));
   $$("[data-bono-casa]").forEach((inp) => inp.addEventListener("change", async () => {
     const { error } = await sb.from("casas").update({ bono_pct: num(inp.value) }).eq("id", inp.dataset.bonoCasa);
     if (error) { alert("Error: " + error.message); return; }
