@@ -2866,8 +2866,8 @@ function abrirTransferir(prefill) {
   const pf = prefill || {};
   const cajeros = state.cajeras.filter((c) => !esCuenta(c));
   const cuentas = state.cajeras.filter((c) => esCuenta(c));
-  if (!cajeros.length || !cuentas.length) {
-    alert("Necesitás al menos un cajero y una cuenta. Creá una cuenta en Configuración marcando “Es cuenta”.");
+  if (!cuentas.length || state.cajeras.length < 2) {
+    alert("Necesitás al menos una cuenta (y otra entidad). Creá una cuenta en Configuración marcando “Es cuenta”.");
     return;
   }
   const cp = comisionCuentaPct();
@@ -2877,13 +2877,13 @@ function abrirTransferir(prefill) {
     const asociados = cajeros.filter((x) => x.cuenta_id && x.cuenta_id === cuentaId);
     return asociados.length ? asociados : cajeros;
   };
-  // Si se abre desde un cajero, su cuenta asociada arranca seleccionada (así el cajero aparece en la lista filtrada).
-  const cajeroPrefill = pf.cajeroId ? cajeros.find((x) => x.id === pf.cajeroId) : null;
-  const cuentaInicial = pf.cuentaId || (cajeroPrefill && cajeroPrefill.cuenta_id) || (cuentas[0] && cuentas[0].id) || "";
-  const cajeroOpts = cajerosParaCuenta(cuentaInicial)
-    .map((x) => `<option value="${x.id}" ${pf.cajeroId === x.id ? "selected" : ""}>${esc(x.nombre)}</option>`).join("");
-  const cuentaOpts = cuentas.map((x) => `<option value="${x.id}" ${x.id === cuentaInicial ? "selected" : ""}>${esc(x.nombre)}</option>`).join("");
+  // Rol de cada lado según el sentido ("cajero_a_cuenta" → o:cajero, d:cuenta).
+  const rolesDir = (dir) => { const p = String(dir).split("_"); return { o: p[0], d: p[2] }; };
+  // Lista de un lado según su rol (el lado "cajero" se filtra por la cuenta del otro lado).
+  const listaRol = (rol, filtroCuentaId) =>
+    rol === "cuenta" ? cuentas : (filtroCuentaId ? cajerosParaCuenta(filtroCuentaId) : cajeros);
 
+  const dirInit = pf.dir || "cuenta_a_cajero";
   const dlg = document.createElement("dialog");
   dlg.innerHTML = `
     <form method="dialog" id="form-transf">
@@ -2895,13 +2895,14 @@ function abrirTransferir(prefill) {
         <div class="grid grid-2">
           <div><label>Sentido</label>
             <select name="dir">
-              <option value="cajero_a_cuenta">Cajero → Cuenta</option>
-              <option value="cuenta_a_cajero">Cuenta → Cajero</option>
+              <option value="cajero_a_cuenta" ${dirInit === "cajero_a_cuenta" ? "selected" : ""}>Cajero → Cuenta</option>
+              <option value="cuenta_a_cajero" ${dirInit === "cuenta_a_cajero" ? "selected" : ""}>Cuenta → Cajero</option>
+              <option value="cuenta_a_cuenta" ${dirInit === "cuenta_a_cuenta" ? "selected" : ""}>Cuenta → Cuenta</option>
             </select>
           </div>
           <div><label>Monto a transferir</label><input type="text" inputmode="decimal" name="monto" placeholder="100000" required autofocus /></div>
-          <div><label>Cajero</label><select name="cajero_id">${cajeroOpts}</select></div>
-          <div><label>Cuenta</label><select name="cuenta_id">${cuentaOpts}</select></div>
+          <div><label id="t-lbl-o">Desde</label><select name="origen_id"></select></div>
+          <div><label id="t-lbl-d">Hacia</label><select name="destino_id"></select></div>
         </div>
         <div id="t-bono-wrap" style="margin-top:12px"></div>
         <div style="margin-top:12px"><label>💵 Propina (opcional, no va a la cuenta; se resta del profit)</label><input type="text" inputmode="decimal" name="propina" placeholder="0" /></div>
@@ -2917,37 +2918,53 @@ function abrirTransferir(prefill) {
   dlg.showModal();
 
   const f = $("#form-transf", dlg);
-  // Sentido inicial según desde dónde se abrió (card de cuenta, de cajero, o tab).
-  if (pf.dir) f.dir.value = pf.dir;
   const cerrar = () => { dlg.close(); dlg.remove(); };
   $("#t-cerrar", dlg).addEventListener("click", cerrar);
   $("#t-cancelar", dlg).addEventListener("click", cerrar);
 
-  // Re-arma el <select> de cajero según la cuenta elegida (solo sus cajeros).
-  const renderCajeroOpts = () => {
-    const lista = cajerosParaCuenta(f.cuenta_id.value);
-    const prev = f.cajero_id.value;
-    const sel = lista.some((x) => x.id === prev) ? prev : (lista[0] ? lista[0].id : "");
-    f.cajero_id.innerHTML = lista.map((x) => `<option value="${x.id}" ${x.id === sel ? "selected" : ""}>${esc(x.nombre)}</option>`).join("");
+  // Selección inicial de cada lado según el prefill.
+  const cajeroPf = pf.cajeroId ? cajeros.find((x) => x.id === pf.cajeroId) : null;
+  const r0 = rolesDir(dirInit);
+  const cuentaPf = pf.cuentaId || (cajeroPf && cajeroPf.cuenta_id) || "";
+  const selInicial = {
+    origen: r0.o === "cajero" ? (pf.cajeroId || "") : cuentaPf,
+    destino: r0.d === "cajero" ? (pf.cajeroId || "") : cuentaPf,
   };
 
-  // Devuelve { origen, destino } según el sentido elegido.
-  const partes = () => {
-    const cajero = cajeros.find((x) => x.id === f.cajero_id.value);
-    const cuenta = cuentas.find((x) => x.id === f.cuenta_id.value);
-    return f.dir.value === "cuenta_a_cajero"
-      ? { origen: cuenta, destino: cajero }
-      : { origen: cajero, destino: cuenta };
+  // (Re)arma ambos <select> según el sentido y las selecciones actuales.
+  // El lado "cajero" se filtra por la cuenta elegida del otro lado.
+  const rebuild = () => {
+    const { o: oRol, d: dRol } = rolesDir(f.dir.value);
+    const oVal = f.origen_id.value || selInicial.origen;
+    const dVal = f.destino_id.value || selInicial.destino;
+    const oFiltro = (oRol === "cajero" && dRol === "cuenta") ? dVal : null;
+    const dFiltro = (dRol === "cajero" && oRol === "cuenta") ? oVal : null;
+    const pintar = (sel, rol, val, filtro) => {
+      const lista = listaRol(rol, filtro);
+      const chosen = lista.some((x) => x.id === val) ? val : (lista[0] ? lista[0].id : "");
+      sel.innerHTML = lista.map((x) => `<option value="${x.id}" ${x.id === chosen ? "selected" : ""}>${esc(x.nombre)}</option>`).join("");
+    };
+    pintar(f.origen_id, oRol, oVal, oFiltro);
+    pintar(f.destino_id, dRol, dVal, dFiltro);
+    $("#t-lbl-o", dlg).textContent = oRol === "cajero" ? "Cajero (desde)" : "Cuenta (desde)";
+    $("#t-lbl-d", dlg).textContent = dRol === "cajero" ? "Cajero (hacia)" : "Cuenta (hacia)";
   };
+
+  const partes = () => ({
+    origen: state.cajeras.find((x) => x.id === f.origen_id.value),
+    destino: state.cajeras.find((x) => x.id === f.destino_id.value),
+  });
+  // La comisión se cobra SOLO cajero → cuenta (no en cuenta → cuenta ni cuenta → cajero).
+  const cobraComisionDe = (origen, destino) => !!origen && !!destino && !esCuenta(origen) && esCuenta(destino);
+
   // Bono de depósito ELEGIDO del listado (solo cuando el dinero ENTRA a un cajero).
-  // Default: el bono del casino del cajero si está en el listado; si no, sin bono.
   const bonoEnCatalogo = (pct) => state.bonos.some((b) => num(b.porcentaje) === num(pct));
   const bonoDefault = (destino) => {
-    if (esCuenta(destino)) return 0;
+    if (!destino || esCuenta(destino)) return 0;
     const casinoBono = num((casaDeCajera(destino) || {}).bono_pct);
     return bonoEnCatalogo(casinoBono) ? casinoBono : 0;
   };
-  let transfBonoPct = bonoDefault(partes().destino);
+  let transfBonoPct = 0;
   const renderBonoWrap = () => {
     const { destino } = partes();
     const wrap = $("#t-bono-wrap", dlg);
@@ -2961,11 +2978,10 @@ function abrirTransferir(prefill) {
   const refrescar = () => {
     const { origen, destino } = partes();
     const monto = num(f.monto.value);
-    // La comisión se cobra SOLO cuando el dinero entra a una cuenta (cajero → cuenta).
-    const cobraComision = esCuenta(destino);
+    const cobraComision = cobraComisionDe(origen, destino);
     const comision = cobraComision ? monto * cp / 100 : 0;
     // Bono de depósito: solo cuando el destino es un cajero (bono elegido del listado).
-    const bpDest = esCuenta(destino) ? 0 : transfBonoPct;
+    const bpDest = (destino && !esCuenta(destino)) ? transfBonoPct : 0;
     const bonoDest = monto * bpDest / 100;
     const neto = monto - comision + bonoDest;
     const propina = num(f.propina.value);
@@ -2976,36 +2992,36 @@ function abrirTransferir(prefill) {
       <div class="rt-row"><span>De <b>${esc(origen ? origen.nombre : "—")}</b></span><b class="neg">−${money(monto)}</b></div>
       ${cobraComision
         ? `<div class="rt-row"><span>Comisión (${cp}%)</span><b class="neg">−${money(comision)}</b></div>`
-        : `<div class="rt-row"><span>Comisión</span><b class="muted">sin comisión (cuenta → cajero)</b></div>`}
+        : `<div class="rt-row"><span>Comisión</span><b class="muted">sin comisión</b></div>`}
       ${bonoDest > 0 ? `<div class="rt-row"><span>Bono depósito (${bpDest}%)</span><b class="pos">+${money(bonoDest)}</b></div>` : ""}
       <div class="rt-row"><span>Recibe <b>${esc(destino ? destino.nombre : "—")}</b></span><b class="pos">+${money(neto)}</b></div>
       ${propina > 0 ? `<div class="rt-row"><span>Propina (sale del saldo, resta del profit)</span><b class="neg">−${money(propina)}</b></div>` : ""}
       <div class="rt-total"><span>Saldo ${esc(origen ? origen.nombre : "")} luego</span><b class="${saldoOrigen - sale >= 0 ? "pos" : "neg"}">${money(Math.max(0, saldoOrigen - sale))}</b></div>
       ${insuf ? `<p class="muted" style="margin:8px 0 0;font-size:12px;color:var(--warn)">⚠️ El saldo de ${esc(origen ? origen.nombre : "")} (${money(saldoOrigen)}) es menor a monto + propina.</p>` : ""}`;
   };
-  // Al cambiar la cuenta, re-filtra los cajeros a los de esa cuenta.
-  // Al cambiar el sentido/cajero/cuenta, resetea el bono al default (del casino).
+  // Al cambiar sentido/origen/destino: re-arma los selects (filtrado) y resetea el bono.
   f.addEventListener("change", (e) => {
-    if (e.target.name === "cuenta_id") renderCajeroOpts();
-    if (["dir", "cajero_id", "cuenta_id"].includes(e.target.name)) {
+    if (["dir", "origen_id", "destino_id"].includes(e.target.name)) {
+      rebuild();
       transfBonoPct = bonoDefault(partes().destino);
       renderBonoWrap();
     }
   });
   ["change", "input"].forEach((ev) => f.addEventListener(ev, refrescar));
+  rebuild();
+  transfBonoPct = bonoDefault(partes().destino);
   renderBonoWrap();
   refrescar();
 
   f.addEventListener("submit", (e) => {
     e.preventDefault();
     const { origen, destino } = partes();
-    if (!origen || !destino) { alert("Elegí cajero y cuenta."); return; }
+    if (!origen || !destino) { alert("Elegí origen y destino."); return; }
     const monto = num(f.monto.value);
-    // Comisión solo cuando entra a una cuenta (cajero → cuenta).
-    const cobraComision = esCuenta(destino);
+    const cobraComision = cobraComisionDe(origen, destino);
     const comision = cobraComision ? monto * cp / 100 : 0;
     // Bono de depósito solo cuando entra a un cajero (bono elegido del listado).
-    const bpDest = esCuenta(destino) ? 0 : transfBonoPct;
+    const bpDest = (destino && !esCuenta(destino)) ? transfBonoPct : 0;
     const bonoDest = monto * bpDest / 100;
     const payload = {
       origen_id: origen.id,
