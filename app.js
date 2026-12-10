@@ -867,7 +867,7 @@ function renderReporteResultados() {
     <div class="toolbar" style="margin-bottom:14px">
       <button class="btn-ghost btn-sm" id="retirar-ganancia">💸 Retirar ganancia</button>
       <button class="btn-ghost btn-sm" id="ver-retiros">📜 Retiros (${state.retirosGanancia.length})</button>
-      <button class="btn-ghost btn-sm" id="ver-transferencias">🔁 Transferencias a cuentas (${state.transferencias.filter((t) => { const c = state.cajeras.find((x) => x.id === t.destino_id); return c ? esCuenta(c) : num(t.comision) > 0; }).length})</button>
+      <button class="btn-ghost btn-sm" id="ver-transferencias">🔁 Transferencias a cuentas (${state.transferencias.filter((t) => { if (num(t.comision) > 0) return true; const c = state.cajeras.find((x) => x.id === t.destino_id); return c ? esCuenta(c) : false; }).length})</button>
       <button class="btn-ghost btn-sm" id="ver-propinas">💵 Propinas</button>
     </div>
     <div class="kpis">
@@ -2978,6 +2978,10 @@ function abrirTransferir(prefill) {
           <div><label id="t-lbl-o">Desde</label><select name="origen_id"></select></div>
           <div><label id="t-lbl-d">Hacia</label><select name="destino_id"></select></div>
         </div>
+        <label class="t-comision-chk" style="display:flex;align-items:center;gap:8px;margin-top:12px;cursor:pointer">
+          <input type="checkbox" name="con_comision" style="width:auto;margin:0" />
+          <span>Cobrar comisión (${cp}%)</span>
+        </label>
         <div id="t-bono-wrap" style="margin-top:12px"></div>
         <div style="margin-top:12px"><label>💵 Propina (opcional, no va a la cuenta; se resta del profit)</label><input type="text" inputmode="decimal" name="propina" placeholder="0" /></div>
         <div style="margin-top:12px"><label>Nota (opcional)</label><input name="nota" placeholder="Transferencia" /></div>
@@ -3028,8 +3032,11 @@ function abrirTransferir(prefill) {
     origen: state.cajeras.find((x) => x.id === f.origen_id.value),
     destino: state.cajeras.find((x) => x.id === f.destino_id.value),
   });
-  // La comisión se cobra SOLO cajero → cuenta (no en cuenta → cuenta ni cuenta → cajero).
-  const cobraComisionDe = (origen, destino) => !!origen && !!destino && !esCuenta(origen) && esCuenta(destino);
+  // Comisión: check "Cobrar comisión", ACTIVADO por defecto en todos los sentidos
+  // (cajero → cuenta, cuenta → cajero, cuenta → cuenta); se destilda a mano si no corresponde.
+  const comisionDefault = (origen, destino) => !!origen && !!destino;
+  const cobraComisionDe = () => !!f.con_comision.checked;
+  const resetComision = () => { const { origen, destino } = partes(); f.con_comision.checked = comisionDefault(origen, destino); };
 
   // Bono de depósito ELEGIDO del listado (solo cuando el dinero ENTRA a un cajero).
   const bonoEnCatalogo = (pct) => state.bonos.some((b) => num(b.porcentaje) === num(pct));
@@ -3077,12 +3084,14 @@ function abrirTransferir(prefill) {
   f.addEventListener("change", (e) => {
     if (["dir", "origen_id", "destino_id"].includes(e.target.name)) {
       rebuild();
+      resetComision();
       transfBonoPct = bonoDefault(partes().destino);
       renderBonoWrap();
     }
   });
   ["change", "input"].forEach((ev) => f.addEventListener(ev, refrescar));
   rebuild();
+  resetComision();
   transfBonoPct = bonoDefault(partes().destino);
   renderBonoWrap();
   refrescar();
@@ -3148,7 +3157,8 @@ function abrirTransferencias() {
     const c = state.cajeras.find((x) => x.id === t.destino_id);
     return c ? esCuenta(c) : num(t.comision) > 0; // fallback si la cuenta fue borrada
   };
-  const lista = state.transferencias.filter(destinoEsCuenta);
+  // + cualquier transferencia que haya cobrado comisión (el check permite cobrarla en todo sentido).
+  const lista = state.transferencias.filter((t) => destinoEsCuenta(t) || num(t.comision) > 0);
   const rows = lista.map((t) => {
     const fh = fmtFechaHoraPartes(t.creado_en);
     return `<tr>
