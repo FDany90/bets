@@ -534,7 +534,20 @@ function setBusy(on) {
 }
 
 // ---------- Carga de datos ----------
-async function cargarTodo() {
+// Evita que varias recargas se encolen/superpongan: si ya hay una en curso,
+// la reusa y agenda UNA sola recarga final (coalesce de ráfagas). Así no se
+// pisan los datos ni se ve "todo junto" al final.
+let _cargaEnCurso = null, _cargaPendiente = false;
+function cargarTodo() {
+  if (_cargaEnCurso) { _cargaPendiente = true; return _cargaEnCurso; }
+  _cargaEnCurso = _cargarTodoReal().finally(() => {
+    _cargaEnCurso = null;
+    if (_cargaPendiente) { _cargaPendiente = false; cargarTodo().then(render); }
+  });
+  return _cargaEnCurso;
+}
+
+async function _cargarTodoReal() {
   if (!sb) return;
   setBusy(true);
   try {
