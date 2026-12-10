@@ -534,20 +534,7 @@ function setBusy(on) {
 }
 
 // ---------- Carga de datos ----------
-// Evita que varias recargas se encolen/superpongan: si ya hay una en curso,
-// la reusa y agenda UNA sola recarga final (coalesce de ráfagas). Así no se
-// pisan los datos ni se ve "todo junto" al final.
-let _cargaEnCurso = null, _cargaPendiente = false;
-function cargarTodo() {
-  if (_cargaEnCurso) { _cargaPendiente = true; return _cargaEnCurso; }
-  _cargaEnCurso = _cargarTodoReal().finally(() => {
-    _cargaEnCurso = null;
-    if (_cargaPendiente) { _cargaPendiente = false; cargarTodo().then(render); }
-  });
-  return _cargaEnCurso;
-}
-
-async function _cargarTodoReal() {
+async function cargarTodo() {
   if (!sb) return;
   setBusy(true);
   try {
@@ -1881,16 +1868,21 @@ async function aplicarResolucion(id, res, { conRetiro = true, bloquearGanadores 
   const { error } = await sb.from("partidos").update(update).eq("id", id);
   if (error) { alert("Error: " + error.message); return false; }
 
-  // Desactiva el saldo de retiro de las cajeras ya contabilizadas en este partido
-  if (cajerasConsumidas.length) {
-    await Promise.all(cajerasConsumidas.map((c) =>
-      sb.from("cajeras").update({ saldo_retiro: false }).eq("id", c.id)));
-  }
-
-  // Activa "pendiente de retiro" en todas las cajeras del partido recién resuelto
-  if (cajerasABloquear.length) {
-    await Promise.all(cajerasABloquear.map((c) =>
-      sb.from("cajeras").update({ pendiente_retiro: true }).eq("id", c.id)));
+  // Flags de cajeras (no críticos): si fallan, el resultado ya quedó guardado,
+  // así que no se aborta la resolución.
+  try {
+    // Desactiva el saldo de retiro de las cajeras ya contabilizadas en este partido
+    if (cajerasConsumidas.length) {
+      await Promise.all(cajerasConsumidas.map((c) =>
+        sb.from("cajeras").update({ saldo_retiro: false }).eq("id", c.id)));
+    }
+    // Activa "pendiente de retiro" en las cajeras correspondientes
+    if (cajerasABloquear.length) {
+      await Promise.all(cajerasABloquear.map((c) =>
+        sb.from("cajeras").update({ pendiente_retiro: true }).eq("id", c.id)));
+    }
+  } catch (e) {
+    console.warn("No se pudieron actualizar los flags de retiro:", e);
   }
 
   await cargarTodo();
@@ -1951,7 +1943,11 @@ function cardBacara(p) {
   const bonoEst = bonoEstimadoPartido(p); // bono por apuesta = el profit del bacará
   const aps = apuestasDePartido(p.id);
   const porLado = { Jugador: [], Banca: [] };
-  aps.forEach((a) => { (porLado[ladoBacara(a)] ||= []).push(a); });
+  const huerfanas = []; // apuestas sin línea / lado desconocido (guardado incompleto)
+  aps.forEach((a) => {
+    const lado = ladoBacara(a);
+    if (porLado[lado]) porLado[lado].push(a); else huerfanas.push(a);
+  });
   const fechaTxt = [p.fecha || "", p.hora ? fmtHora(p.hora) : ""].filter(Boolean).join(" · ");
 
   const bloque = (lado) => {
@@ -1996,6 +1992,10 @@ function cardBacara(p) {
       <button class="btn-danger btn-sm" data-del-bacara="${p.id}" title="Eliminar ronda">🗑️</button>
     </div>
     <div class="bacara-lados">${bloque("Jugador")}${bloque("Banca")}</div>
+    ${huerfanas.length ? `<div class="bacara-huerfanas">
+      <b>⚠️ ${huerfanas.length} apuesta(s) sin datos</b> <span class="muted">(quedó a medio guardar; borrala con ✕)</span>
+      ${huerfanas.map((a) => `<div class="bacara-bet"><span class="bacara-caj">${esc(a.cajera || "—")}</span><button class="btn-danger btn-sm bacara-del" data-del="${a.id}" title="Eliminar apuesta rota">✕</button></div>`).join("")}
+    </div>` : ""}
     <div class="bacara-meta">
       <span>${cp.n} apuesta(s)</span>
       <span>Ingresado: <b>${money(cp.ingresado)}</b></span>
@@ -2167,7 +2167,14 @@ async function guardarBacara(dlg) {
     for (const fila of validas) {
       await insertarApuestaBacara(data.id, fila.lado, fila.cajera, fila.monto, bacaraDraft.cuotas[fila.lado], fila.bono);
     }
-  } catch (e) { alert("Error guardando apuestas: " + (e.message || e)); return false; }
+  } catch (e) {
+    // Rollback: borrar la ronda completa (apuestas/líneas caen en cascada) para
+    // no dejarla a medio armar.
+    await sb.from("partidos").delete().eq("id", data.id);
+    alert("Error guardando apuestas (no se creó la ronda): " + (e.message || e));
+    await cargarTodo(); render();
+    return false;
+  }
 
   await cargarTodo();
   render();
@@ -2192,7 +2199,12 @@ async function insertarApuestaBacara(partidoId, lado, cajera, monto, cuota, bono
     apuesta_gratis: 0,
     orden: 0,
   });
-  if (e2) throw e2;
+  if (e2) {
+    // Rollback: si la línea falla, borrar la apuesta recién creada para no
+    // dejar una apuesta "huérfana" (cuenta en la ronda pero no se ve y descuadra).
+    await sb.from("apuestas").delete().eq("id", data.id);
+    throw e2;
+  }
 }
 
 // Modal chico: agregar un cajero a un lado de una ronda ya creada
