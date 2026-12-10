@@ -534,18 +534,33 @@ function setBusy(on) {
 }
 
 // ---------- Carga de datos ----------
+// Supabase devuelve como MÁXIMO 1000 filas por consulta. Al pasar las 1000 líneas/apuestas
+// se cortaban las demás en silencio (apuestas sin línea → saldo/profit mal). Esto trae
+// TODO paginando de a 1000. `armar()` debe devolver la query con un orden estable
+// (siempre terminar en .order("id")) para que las páginas no se pisen.
+const PAGINA = 1000;
+async function traerTodo(armar) {
+  let todo = [];
+  for (let desde = 0; ; desde += PAGINA) {
+    const { data, error } = await armar().range(desde, desde + PAGINA - 1);
+    if (error) return { data: null, error };
+    todo = todo.concat(data);
+    if (data.length < PAGINA) return { data: todo, error: null };
+  }
+}
+
 async function cargarTodo() {
   if (!sb) return;
   setBusy(true);
   try {
   const [casas, cajeras, partidos, movimientos, retiros, apuestas, lineas] = await Promise.all([
-    sb.from("casas").select("*").order("nombre"),
-    sb.from("cajeras").select("*").order("nombre"),
-    sb.from("partidos").select("*").order("fecha", { ascending: false, nullsFirst: false }).order("creado_en", { ascending: false }),
-    sb.from("movimientos").select("*").order("creado_en", { ascending: false }),
-    sb.from("retiros_ganancia").select("*").order("creado_en", { ascending: false }),
-    sb.from("apuestas").select("*").order("creado_en", { ascending: false }),
-    sb.from("lineas").select("*").order("orden"),
+    traerTodo(() => sb.from("casas").select("*").order("nombre").order("id")),
+    traerTodo(() => sb.from("cajeras").select("*").order("nombre").order("id")),
+    traerTodo(() => sb.from("partidos").select("*").order("fecha", { ascending: false, nullsFirst: false }).order("creado_en", { ascending: false }).order("id")),
+    traerTodo(() => sb.from("movimientos").select("*").order("creado_en", { ascending: false }).order("id")),
+    traerTodo(() => sb.from("retiros_ganancia").select("*").order("creado_en", { ascending: false }).order("id")),
+    traerTodo(() => sb.from("apuestas").select("*").order("creado_en", { ascending: false }).order("id")),
+    traerTodo(() => sb.from("lineas").select("*").order("orden").order("id")),
   ]);
   for (const r of [casas, cajeras, partidos, movimientos, retiros, apuestas, lineas]) {
     if (r.error) { mostrarError(r.error.message); return; }
@@ -571,7 +586,7 @@ async function cargarTodo() {
   // a vacío en vez de romper toda la carga).
   const [cfg, transf, admins, bonos] = await Promise.all([
     sb.from("config").select("*"),
-    sb.from("transferencias").select("*").order("creado_en", { ascending: false }),
+    traerTodo(() => sb.from("transferencias").select("*").order("creado_en", { ascending: false }).order("id")),
     sb.from("admins").select("*").order("nombre"),
     sb.from("bonos").select("*").order("porcentaje"),
   ]);
