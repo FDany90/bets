@@ -2074,9 +2074,31 @@ function abrirModalBacara() {
   }));
   renderBacaraCols(dlg);
 
+  let guardando = false;
+  const btnCrear = $("button[type=submit]", dlg);
   f.addEventListener("submit", (e) => {
     e.preventDefault();
-    guardarBacara(dlg).then((ok) => { if (ok) cerrar(); });
+    if (guardando) return; // evita doble toque (rondas duplicadas)
+    guardando = true; btnCrear.disabled = true; btnCrear.textContent = "Creando…";
+    guardarBacara(dlg).then((ok) => {
+      if (ok) { cerrar(); return; }
+      guardando = false; btnCrear.disabled = false; btnCrear.textContent = "Crear ronda";
+    });
+  });
+}
+
+// Lee cajero/monto/cuotas DIRECTO de la pantalla al tocar "Crear" (no depende de que
+// los eventos input/change hayan llegado: en iOS a veces el último select no se registraba
+// y esa fila se descartaba en silencio → ronda sin Banca).
+function sincronizarBacaraDesdeDOM(dlg) {
+  $$("[data-cuota]", dlg).forEach((inp) => { bacaraDraft.cuotas[inp.dataset.cuota] = inp.value; });
+  $$(".bacara-fila", dlg).forEach((row) => {
+    const fila = bacaraDraft.filas[+row.dataset.i];
+    if (!fila) return;
+    const sel = $("select[data-bf=cajera]", row);
+    const mon = $("input[data-bf=monto]", row);
+    if (sel) fila.cajera = sel.value;
+    if (mon) fila.monto = mon.value;
   });
 }
 
@@ -2147,8 +2169,20 @@ function actualizarResumenBacara(dlg) {
 
 async function guardarBacara(dlg) {
   if (!sb) { alert("Primero configurá Supabase en config.js"); return false; }
-  const validas = bacaraDraft.filas.filter((fila) => fila.cajera && num(fila.monto) > 0);
+  sincronizarBacaraDesdeDOM(dlg);
+  // Nunca descartar una fila en silencio: si está incompleta, avisar cuál y no crear.
+  const incompletas = bacaraDraft.filas.filter((fila) => !fila.cajera || !(num(fila.monto) > 0));
+  if (incompletas.length) {
+    const msg = incompletas.map((fila) => !fila.cajera
+      ? `• ${fila.lado}: falta elegir el cajero`
+      : `• ${fila.lado} (${fila.cajera}): falta el monto`).join("\n");
+    alert("No se creó la ronda. Completá o quitá (✕) estas filas:\n" + msg);
+    return false;
+  }
+  const validas = bacaraDraft.filas;
   if (!validas.length) { alert("Agregá al menos un cajero con monto en algún lado."); return false; }
+  const ladosSin = BACARA_RESULTADOS.filter((l) => !validas.some((fila) => fila.lado === l));
+  if (ladosSin.length && !confirm(`La ronda no tiene cajero en ${ladosSin.join(" ni ")}. ¿Crearla igual?`)) return false;
 
   const n = state.partidos.filter(esBacara).length + 1;
   const ahora = new Date();
