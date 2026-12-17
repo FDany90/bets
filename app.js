@@ -2370,7 +2370,7 @@ function abrirResolverBacara(p, lado) {
   const sobranteHtml = sobrantes.length ? `
         <div class="card" style="margin:12px 0 0;padding:10px">
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0">
-            <input type="checkbox" id="rb-sob-chk" checked style="width:auto;margin:0" />
+            <input type="checkbox" id="rb-sob-chk" style="width:auto;margin:0" />
             <span>💰 Sumar al profit el <b>bono del saldo sobrante</b> del ganador</span>
           </label>
           <div class="muted" style="font-size:12px;margin:6px 0">${sobrantes.map((x) => `${esc(x.nombre)}: sobran ${money(x.saldo)} × ${x.pct}% → <b>${money(x.bono)}</b>`).join(" · ")}</div>
