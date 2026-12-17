@@ -2024,7 +2024,7 @@ function cardBacara(p) {
       <span>Ingresado: <b>${money(cp.ingresado)}</b></span>
       ${cp.profitDef ? `<span>Profit cuotas: <b class="${cp.profit >= 0 ? "pos" : "neg"}">${money(cp.profit)}</b></span>` : ""}
       ${bonoEst > 0 ? `<span>Bono: <b class="pos">${money(bonoEst)}</b></span>` : ""}
-      ${sobrante > 0 ? `<span>Saldo sobrante: <b class="pos">${money(sobrante)}</b></span>` : ""}
+      ${sobrante > 0 ? `<span>Bono sobrante: <b class="pos">${money(sobrante)}</b></span>` : ""}
       ${cp.profitDef ? `<span>Profit total: <b class="${(cp.profit + bonoEst + sobrante) >= 0 ? "pos" : "neg"}">${money(cp.profit + bonoEst + sobrante)}</b></span>` : (bonoEst > 0 ? `<span>Profit (est.): <b class="pos">${money(bonoEst)}</b></span>` : "")}
     </div>
     ${resolver}
@@ -2355,21 +2355,25 @@ function abrirResolverBacara(p, lado) {
   const total = totalProfit + totalBono;
   const col = BACARA_COLOR[lado] || "var(--accent)";
   // Saldo SOBRANTE de los ganadores: lo que tienen en saldo aparte de lo apostado en la
-  // ronda (el saldo ya descuenta las apuestas pendientes). Ej.: cargó 100k → 120k con
-  // bono, apostó 90k → sobran 30k. Se suma al profit (editable / se puede destildar).
+  // ronda (el saldo ya descuenta las apuestas pendientes). Al profit va SOLO la parte de
+  // bono de ese sobrante, con el % de bono de su apuesta en la ronda: sobrante × %/(100+%)
+  // (misma fórmula que bonoDeApuesta). Ej.: cargó 100k → 120k (20%), apostó 90k →
+  // sobran 30k → bono 30k × 20/120 = 5k. Editable / se puede destildar.
   const nombresGana = [...new Set(aps.filter((a) => ladoBacara(a) === lado).map((a) => a.cajera).filter(Boolean))];
   const sobrantes = nombresGana.map((nombre) => {
     const c = state.cajeras.find((x) => x.nombre === nombre);
-    return { nombre, saldo: c ? resumenCajera(c).saldo : 0 };
-  }).filter((x) => x.saldo > 0);
-  const sobranteTotal = sobrantes.reduce((s, x) => s + x.saldo, 0);
+    const saldo = c ? resumenCajera(c).saldo : 0;
+    const pct = Math.max(0, ...aps.filter((a) => a.cajera === nombre && ladoBacara(a) === lado).map((a) => num(a.bono_pct)));
+    return { nombre, saldo, pct, bono: pct > 0 ? saldo * pct / (100 + pct) : 0 };
+  }).filter((x) => x.bono > 0);
+  const sobranteTotal = sobrantes.reduce((s, x) => s + x.bono, 0);
   const sobranteHtml = sobrantes.length ? `
         <div class="card" style="margin:12px 0 0;padding:10px">
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0">
             <input type="checkbox" id="rb-sob-chk" checked style="width:auto;margin:0" />
-            <span>💰 Sumar al profit el <b>saldo sobrante</b> del ganador</span>
+            <span>💰 Sumar al profit el <b>bono del saldo sobrante</b> del ganador</span>
           </label>
-          <div class="muted" style="font-size:12px;margin:6px 0">${sobrantes.map((x) => `${esc(x.nombre)}: <b>${money(x.saldo)}</b>`).join(" · ")}</div>
+          <div class="muted" style="font-size:12px;margin:6px 0">${sobrantes.map((x) => `${esc(x.nombre)}: sobran ${money(x.saldo)} × ${x.pct}% → <b>${money(x.bono)}</b>`).join(" · ")}</div>
           <input type="text" inputmode="decimal" id="rb-sob-monto" value="${Math.round(sobranteTotal)}" style="max-width:160px" />
         </div>` : "";
 
@@ -2389,7 +2393,7 @@ function abrirResolverBacara(p, lado) {
         <div class="resolver-totales">
           <div class="rt-row"><span>Profit cuotas</span><b class="${totalProfit >= 0 ? "pos" : "neg"}">${money(totalProfit)}</b></div>
           ${totalBono > 0 ? `<div class="rt-row"><span>Bono</span><b class="pos">+${money(totalBono)}</b></div>` : ""}
-          <div class="rt-row" id="rb-sob-row" style="${sobrantes.length ? "" : "display:none"}"><span>Saldo sobrante ganador</span><b class="pos" id="rb-sob-val"></b></div>
+          <div class="rt-row" id="rb-sob-row" style="${sobrantes.length ? "" : "display:none"}"><span>Bono saldo sobrante</span><b class="pos" id="rb-sob-val"></b></div>
           <div class="rt-total"><span>Profit total</span><b id="rb-total"></b></div>
         </div>
         ${sobranteHtml}
