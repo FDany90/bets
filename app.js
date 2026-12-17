@@ -1851,7 +1851,9 @@ async function resolverPartido(dlg, id) {
 // conRetiro=false (Bacará): no toca el bono de retiro. Si bloquearGanadores=true,
 //   deja en "pendiente de retiro" solo a los cajeros del LADO GANADOR (los que
 //   tienen saldo para retirar).
-async function aplicarResolucion(id, res, { conRetiro = true, bloquearGanadores = false } = {}) {
+// saldoSobrante (Bacará): saldo que le queda al/los cajero(s) ganador(es) aparte de lo
+//   apostado; se guarda como snapshot en partidos.bono_retiro (suma al profit).
+async function aplicarResolucion(id, res, { conRetiro = true, bloquearGanadores = false, saldoSobrante } = {}) {
   if (!sb) { alert("Primero configurá Supabase en config.js"); return false; }
   const p = state.partidosById[id];
   const eraPendiente = !(p && p.resultado_ganador);
@@ -1873,7 +1875,11 @@ async function aplicarResolucion(id, res, { conRetiro = true, bloquearGanadores 
       update.bono_retiro = 0; // vuelve a pendiente: se anula el bono de retiro
     }
     // re-resolución (ya estaba finalizado): mantiene el bono_retiro guardado
-  } else if (bloquearGanadores && res) {
+  } else if (!res) {
+    update.bono_retiro = 0; // Bacará reabierta: se anula el saldo sobrante
+  }
+  if (!conRetiro && res && saldoSobrante != null) update.bono_retiro = num(saldoSobrante);
+  if (!conRetiro && bloquearGanadores && res) {
     // Bacará: el cajero del lado ganador queda "pendiente de retiro" (tiene saldo
     // a la espera de retirar); el perdedor no (no le quedó saldo de esta ronda).
     const nombresGana = new Set(apuestasDePartido(p.id).filter((a) => ladoBacara(a) === res).map((a) => a.cajera));
@@ -1956,6 +1962,8 @@ function cardBacara(p) {
   const est = estadoPartido(p);
   const cp = calcPartido(p);
   const bonoEst = bonoEstimadoPartido(p); // bono por apuesta = el profit del bacará
+  // Saldo que le sobraba al/los ganador(es) al resolver (snapshot en partidos.bono_retiro).
+  const sobrante = p.resultado_ganador ? num(p.bono_retiro) : 0;
   const aps = apuestasDePartido(p.id);
   const porLado = { Jugador: [], Banca: [] };
   const huerfanas = []; // apuestas sin línea / lado desconocido (guardado incompleto)
@@ -2016,7 +2024,8 @@ function cardBacara(p) {
       <span>Ingresado: <b>${money(cp.ingresado)}</b></span>
       ${cp.profitDef ? `<span>Profit cuotas: <b class="${cp.profit >= 0 ? "pos" : "neg"}">${money(cp.profit)}</b></span>` : ""}
       ${bonoEst > 0 ? `<span>Bono: <b class="pos">${money(bonoEst)}</b></span>` : ""}
-      ${cp.profitDef ? `<span>Profit total: <b class="${(cp.profit + bonoEst) >= 0 ? "pos" : "neg"}">${money(cp.profit + bonoEst)}</b></span>` : (bonoEst > 0 ? `<span>Profit (est.): <b class="pos">${money(bonoEst)}</b></span>` : "")}
+      ${sobrante > 0 ? `<span>Saldo sobrante: <b class="pos">${money(sobrante)}</b></span>` : ""}
+      ${cp.profitDef ? `<span>Profit total: <b class="${(cp.profit + bonoEst + sobrante) >= 0 ? "pos" : "neg"}">${money(cp.profit + bonoEst + sobrante)}</b></span>` : (bonoEst > 0 ? `<span>Profit (est.): <b class="pos">${money(bonoEst)}</b></span>` : "")}
     </div>
     ${resolver}
   </div>`;
@@ -2345,6 +2354,24 @@ function abrirResolverBacara(p, lado) {
   }).join("");
   const total = totalProfit + totalBono;
   const col = BACARA_COLOR[lado] || "var(--accent)";
+  // Saldo SOBRANTE de los ganadores: lo que tienen en saldo aparte de lo apostado en la
+  // ronda (el saldo ya descuenta las apuestas pendientes). Ej.: cargó 100k → 120k con
+  // bono, apostó 90k → sobran 30k. Se suma al profit (editable / se puede destildar).
+  const nombresGana = [...new Set(aps.filter((a) => ladoBacara(a) === lado).map((a) => a.cajera).filter(Boolean))];
+  const sobrantes = nombresGana.map((nombre) => {
+    const c = state.cajeras.find((x) => x.nombre === nombre);
+    return { nombre, saldo: c ? resumenCajera(c).saldo : 0 };
+  }).filter((x) => x.saldo > 0);
+  const sobranteTotal = sobrantes.reduce((s, x) => s + x.saldo, 0);
+  const sobranteHtml = sobrantes.length ? `
+        <div class="card" style="margin:12px 0 0;padding:10px">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0">
+            <input type="checkbox" id="rb-sob-chk" checked style="width:auto;margin:0" />
+            <span>💰 Sumar al profit el <b>saldo sobrante</b> del ganador</span>
+          </label>
+          <div class="muted" style="font-size:12px;margin:6px 0">${sobrantes.map((x) => `${esc(x.nombre)}: <b>${money(x.saldo)}</b>`).join(" · ")}</div>
+          <input type="text" inputmode="decimal" id="rb-sob-monto" value="${Math.round(sobranteTotal)}" style="max-width:160px" />
+        </div>` : "";
 
   const dlg = document.createElement("dialog");
   dlg.className = "dlg-bacara";
@@ -2362,8 +2389,10 @@ function abrirResolverBacara(p, lado) {
         <div class="resolver-totales">
           <div class="rt-row"><span>Profit cuotas</span><b class="${totalProfit >= 0 ? "pos" : "neg"}">${money(totalProfit)}</b></div>
           ${totalBono > 0 ? `<div class="rt-row"><span>Bono</span><b class="pos">+${money(totalBono)}</b></div>` : ""}
-          <div class="rt-total"><span>Profit total</span><b class="${total >= 0 ? "pos" : "neg"}">${money(total)}</b></div>
+          <div class="rt-row" id="rb-sob-row" style="${sobrantes.length ? "" : "display:none"}"><span>Saldo sobrante ganador</span><b class="pos" id="rb-sob-val"></b></div>
+          <div class="rt-total"><span>Profit total</span><b id="rb-total"></b></div>
         </div>
+        ${sobranteHtml}
         <p class="muted" style="margin:8px 0 0;font-size:12px">Al aceptar, el/los cajero(s) de <b style="color:${col}">${esc(lado)}</b> quedan en <b style="color:var(--danger)">🔒 Pendiente de retiro</b> hasta que hagas el retiro.</p>
       </div>
       <div class="modal-foot">
@@ -2376,9 +2405,25 @@ function abrirResolverBacara(p, lado) {
   const cerrar = () => { dlg.close(); dlg.remove(); };
   $("#rb-cerrar", dlg).addEventListener("click", cerrar);
   $("#rb-cancelar", dlg).addEventListener("click", cerrar);
+  const sobranteElegido = () => {
+    const chk = $("#rb-sob-chk", dlg), inp = $("#rb-sob-monto", dlg);
+    return chk && chk.checked && inp ? Math.max(0, num(inp.value)) : 0;
+  };
+  const refrescarTotal = () => {
+    const sob = sobranteElegido();
+    $("#rb-sob-val", dlg).textContent = "+" + money(sob);
+    const t = total + sob;
+    const el = $("#rb-total", dlg);
+    el.textContent = money(t); el.className = t >= 0 ? "pos" : "neg";
+  };
+  ["input", "change"].forEach((ev) => dlg.addEventListener(ev, refrescarTotal));
+  refrescarTotal();
+  let guardando = false;
   $("#form-resolver-bacara", dlg).addEventListener("submit", (e) => {
     e.preventDefault();
-    aplicarResolucion(p.id, lado, { conRetiro: false, bloquearGanadores: true }).then((ok) => { if (ok) cerrar(); });
+    if (guardando) return; guardando = true;
+    aplicarResolucion(p.id, lado, { conRetiro: false, bloquearGanadores: true, saldoSobrante: sobranteElegido() })
+      .then((ok) => { if (ok) cerrar(); else guardando = false; });
   });
 }
 
@@ -3032,9 +3077,17 @@ function abrirTransferir(prefill) {
     origen: state.cajeras.find((x) => x.id === f.origen_id.value),
     destino: state.cajeras.find((x) => x.id === f.destino_id.value),
   });
-  // Comisión: check "Cobrar comisión", ACTIVADO por defecto en todos los sentidos
-  // (cajero → cuenta, cuenta → cajero, cuenta → cuenta); se destilda a mano si no corresponde.
-  const comisionDefault = (origen, destino) => !!origen && !!destino;
+  // Comisión: check "Cobrar comisión". Por defecto ACTIVADO solo en cajero → cuenta;
+  // en cuenta → cajero y cuenta → cuenta arranca DESACTIVADO. Se puede cambiar a mano.
+  const comisionDefault = (origen, destino) => !!origen && !!destino && !esCuenta(origen) && esCuenta(destino);
+  // Monto precargado: 100.000 en cuenta → cajero (editable). Si el sentido cambia y el
+  // monto sigue siendo el precargado, se ajusta (se pone o se borra).
+  const MONTO_CUENTA_CAJERO = "100000";
+  const ajustarMontoDefault = () => {
+    const v = f.monto.value.trim();
+    if (f.dir.value === "cuenta_a_cajero") { if (!v) f.monto.value = MONTO_CUENTA_CAJERO; }
+    else if (v === MONTO_CUENTA_CAJERO) f.monto.value = "";
+  };
   const cobraComisionDe = () => !!f.con_comision.checked;
   const resetComision = () => { const { origen, destino } = partes(); f.con_comision.checked = comisionDefault(origen, destino); };
 
@@ -3085,6 +3138,7 @@ function abrirTransferir(prefill) {
     if (["dir", "origen_id", "destino_id"].includes(e.target.name)) {
       rebuild();
       resetComision();
+      if (e.target.name === "dir") ajustarMontoDefault();
       transfBonoPct = bonoDefault(partes().destino);
       renderBonoWrap();
     }
@@ -3092,9 +3146,11 @@ function abrirTransferir(prefill) {
   ["change", "input"].forEach((ev) => f.addEventListener(ev, refrescar));
   rebuild();
   resetComision();
+  ajustarMontoDefault();
   transfBonoPct = bonoDefault(partes().destino);
   renderBonoWrap();
   refrescar();
+  if (f.monto.value) f.monto.select();
 
   f.addEventListener("submit", (e) => {
     e.preventDefault();
