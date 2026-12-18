@@ -781,6 +781,15 @@ function renderReporteResultados() {
     porMes[k].profit += x.c.profit + bonoDeApuesta(x.a); // profit real + bono elegido por apuesta
     porMes[k].n++;
   });
+  // Gastos del mes: comisiones de transferencias y propinas se RESTAN en el mes de su
+  // fecha (creado_en). No cuentan en la columna "Apuestas". (Ganancias manuales y
+  // bono_retiro NO se imputan por mes: solo están en el histórico.)
+  const restarAlMes = (fecha, gasto) => {
+    const k = fecha ? String(fecha).slice(0, 7) : "sin fecha";
+    (porMes[k] ||= { profit: 0, n: 0 });
+    porMes[k].profit -= gasto;
+    return gasto;
+  };
   const porCajera = {};
   resueltas.forEach((x) => {
     const k = x.a.cajera || "—";
@@ -792,8 +801,6 @@ function renderReporteResultados() {
     (porCasa[k] ||= { cargado: 0, n: 0 }); porCasa[k].cargado += num(l.monto_cargado); porCasa[k].n++;
   }));
 
-  const filaMes = Object.entries(porMes).sort((a, b) => b[0].localeCompare(a[0]))
-    .map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${v.n}</td><td class="num ${v.profit >= 0 ? "pos" : "neg"}">${money(v.profit)}</td></tr>`).join("");
   const filaCajera = Object.entries(porCajera).sort((a, b) => b[1].profit - a[1].profit)
     .map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${v.n}</td><td class="num ${v.profit >= 0 ? "pos" : "neg"}">${money(v.profit)}</td></tr>`).join("");
   const filaCasa = Object.entries(porCasa).sort((a, b) => b[1].cargado - a[1].cargado)
@@ -843,16 +850,18 @@ function renderReporteResultados() {
     if (desde && fecha < desde) return false;
     if (hasta && fecha > hasta) return false;
     return true;
-  }).reduce((s, t) => s + num(t.comision), 0);
+  }).reduce((s, t) => s + (num(t.comision) ? restarAlMes(t.creado_en, num(t.comision)) : 0), 0);
   // Propinas (gasto real): bajan el profit histórico y actual. Respeta período + cajera.
   const propinasMov = state.movimientos.filter((m) => num(m.propina) > 0 && dentroPeriodo(m.creado_en, desde, hasta)
     && (!f.cajera || (cajById[m.cajera_id] && cajById[m.cajera_id].nombre === f.cajera)))
-    .reduce((s, m) => s + num(m.propina), 0);
+    .reduce((s, m) => s + restarAlMes(m.creado_en, num(m.propina)), 0);
   const propinasTransf = state.transferencias.filter((t) => num(t.propina) > 0 && dentroPeriodo(t.creado_en, desde, hasta)
     && (!f.cajera || t.origen_nombre === f.cajera || t.destino_nombre === f.cajera))
-    .reduce((s, t) => s + num(t.propina), 0);
+    .reduce((s, t) => s + restarAlMes(t.creado_en, num(t.propina)), 0);
   const propinasTotal = propinasMov + propinasTransf;
   const profitConBono = profitTotal + bonoGanado + gananciaManual + bonoRetiroTotal - comisionesTotal - propinasTotal;
+  const filaMes = Object.entries(porMes).sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([k, v]) => `<tr><td>${esc(k)}</td><td class="num">${v.n}</td><td class="num ${v.profit >= 0 ? "pos" : "neg"}">${money(v.profit)}</td></tr>`).join("");
   // Retiros de ganancia (reparto): bajan el profit ACTUAL, no el histórico. Respeta período.
   const retirosTotal = state.retirosGanancia.filter((r) => {
     const fecha = (r.creado_en || "").slice(0, 10);
