@@ -644,3 +644,8 @@ dialog[open] { animation: dialog-in .18s ease-out; }
   .bacara-fila input { width: 70px; }
   .bacara-win { font-size: 13px; padding: 12px 4px; }
 }
+
+/* KPI clickeable (Profit total actual → últimos movimientos del profit) */
+.kpi-click { cursor: pointer; transition: border-color .15s, transform .1s; }
+.kpi-click:hover { border-color: var(--accent); }
+.kpi-click:active { transform: scale(.98); }

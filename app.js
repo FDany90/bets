@@ -48,7 +48,7 @@ const BACARA_RESULTADOS = ["Jugador", "Banca"];
 const BACARA_CUOTAS = { Jugador: 2, Banca: 1.95 }; // Jugador 1:1 · Banca 0.95:1
 const BACARA_MONTO = "120000"; // monto por defecto de cada apuesta de bacará (editable)
 const BACARA_BONO = "20"; // % de bono por defecto de cada apuesta de bacará — el profit del bacará sale del bono
-const BACARA_BONOS = ["20", "30", "0"]; // ciclo del 🎁 por cajero: 20% → 30% → sin bono
+const BACARA_BONOS = ["20", "30", "35", "0"]; // ciclo del 🎁 por cajero: 20% → 30% → sin bono
 const bacaraBonoSiguiente = (cur) => {
   const i = BACARA_BONOS.indexOf(String(num(cur)));
   return BACARA_BONOS[(i + 1) % BACARA_BONOS.length];
@@ -879,9 +879,10 @@ function renderReporteResultados() {
       <button class="btn-ghost btn-sm" id="ver-retiros">📜 Retiros (${state.retirosGanancia.length})</button>
       <button class="btn-ghost btn-sm" id="ver-transferencias">🔁 Transferencias a cuentas (${state.transferencias.filter((t) => { if (num(t.comision) > 0) return true; const c = state.cajeras.find((x) => x.id === t.destino_id); return c ? esCuenta(c) : false; }).length})</button>
       <button class="btn-ghost btn-sm" id="ver-propinas">💵 Propinas</button>
+      <button class="btn-ghost btn-sm" id="ver-cuentas">👤 Cuentas</button>
     </div>
     <div class="kpis">
-      <div class="kpi"><div class="label">Profit total actual</div><div class="value ${profitActual >= 0 ? "pos" : "neg"}">${money(profitActual)}</div></div>
+      <div class="kpi kpi-click" id="kpi-profit-actual" role="button" title="Ver los últimos movimientos del profit"><div class="label">Profit total actual <span class="muted">· ver detalle ›</span></div><div class="value ${profitActual >= 0 ? "pos" : "neg"}">${money(profitActual)}</div></div>
       <div class="kpi"><div class="label">Profit total histórico</div><div class="value ${profitConBono >= 0 ? "pos" : "neg"}">${money(profitConBono)}</div></div>
       <div class="kpi"><div class="label">Transferencia recibido</div><div class="value pos">${money(transferencia)}</div></div>
       <div class="kpi"><div class="label">Total ingresado</div><div class="value">${money(ingresadoTotal)}</div></div>
@@ -913,6 +914,8 @@ function renderReporteResultados() {
   $("#ver-retiros")?.addEventListener("click", () => abrirRetirosGanancia());
   $("#ver-transferencias")?.addEventListener("click", () => abrirTransferencias());
   $("#ver-propinas")?.addEventListener("click", () => abrirPropinas());
+  $("#ver-cuentas")?.addEventListener("click", () => abrirReporteCuentas());
+  $("#kpi-profit-actual")?.addEventListener("click", () => abrirUltimosProfits());
 }
 
 // Informe de propinas: todas las propinas (de retiros y transferencias), con su total.
@@ -960,6 +963,154 @@ function abrirPropinas() {
   const cerrar = () => { dlg.close(); dlg.remove(); };
   $("#pr-cerrar", dlg).addEventListener("click", cerrar);
   $("#form-propinas", dlg).addEventListener("submit", (e) => { e.preventDefault(); cerrar(); });
+}
+
+// ----- Modal genérico de informe (cabecera + cuerpo HTML + Cerrar) -----
+function abrirInforme(titulo, bodyHtml, { ancho = false } = {}) {
+  const dlg = document.createElement("dialog");
+  if (ancho) dlg.className = "dlg-bacara";
+  dlg.innerHTML = `
+    <form method="dialog">
+      <div class="modal-head">
+        <h2 style="margin:0">${titulo}</h2>
+        <button type="button" class="btn-ghost btn-sm" data-inf-cerrar>✕</button>
+      </div>
+      <div class="modal-body">${bodyHtml}</div>
+      <div class="modal-foot"><button type="submit" class="btn-primary">Cerrar</button></div>
+    </form>`;
+  document.body.appendChild(dlg);
+  dlg.showModal();
+  const cerrar = () => { dlg.close(); dlg.remove(); };
+  $("[data-inf-cerrar]", dlg).addEventListener("click", cerrar);
+  $("form", dlg).addEventListener("submit", (e) => { e.preventDefault(); cerrar(); });
+  return dlg;
+}
+
+// ----- Reporte de CUENTAS: por cuenta → transferencias, comisiones, retiros y apuestas
+// de sus cajeros asociados (cuenta_id). Respeta el PERÍODO del filtro de Reportes.
+function abrirReporteCuentas() {
+  const { desde, hasta } = rangoReporte();
+  const enPeriodo = (iso) => dentroPeriodo(iso, desde, hasta);
+  const cuentas = state.cajeras.filter(esCuenta);
+  const esCuentaId = (id) => { const c = state.cajeras.find((x) => x.id === id); return c ? esCuenta(c) : false; };
+
+  const datos = cuentas.map((c) => {
+    const tIn = state.transferencias.filter((t) => t.destino_id === c.id && enPeriodo(t.creado_en));
+    const tOut = state.transferencias.filter((t) => t.origen_id === c.id && enPeriodo(t.creado_en));
+    // Comisión atribuida a la cuenta: la de lo que RECIBE + la de lo que envía a cajeros
+    // (en cuenta → cuenta se le atribuye solo a la que recibe, para no contarla 2 veces).
+    const comision = tIn.reduce((s, t) => s + num(t.comision), 0)
+      + tOut.filter((t) => !esCuentaId(t.destino_id)).reduce((s, t) => s + num(t.comision), 0);
+    const retiros = state.movimientos.filter((m) => m.cajera_id === c.id && m.tipo === "Retiro" && enPeriodo(m.creado_en));
+    const nombresCaj = new Set(state.cajeras.filter((x) => !esCuenta(x) && x.cuenta_id === c.id).map((x) => x.nombre));
+    const aps = state.apuestas.filter((a) => {
+      if (!nombresCaj.has(a.cajera)) return false;
+      const f = apuestaFecha(a);
+      if (desde && (!f || f < desde)) return false;
+      if (hasta && (!f || f > hasta)) return false;
+      return true;
+    });
+    let ingresado = 0, profitAp = 0, nRes = 0;
+    aps.forEach((a) => {
+      const k = calcApuesta(a);
+      ingresado += k.ingresado;
+      if (k.profit != null) { profitAp += k.profit + bonoDeApuesta(a); nRes++; }
+    });
+    return {
+      c, tIn, tOut, comision, retiros, nCajeros: nombresCaj.size, aps, ingresado, profitAp, nRes,
+      recibido: tIn.reduce((s, t) => s + num(t.monto), 0),
+      enviado: tOut.reduce((s, t) => s + num(t.monto), 0),
+      retirado: retiros.reduce((s, m) => s + num(m.monto), 0),
+      saldo: resumenCajera(c).saldo,
+    };
+  });
+
+  const tot = (k) => datos.reduce((s, d) => s + d[k], 0);
+  const filas = datos.map((d) => `<tr>
+      <td><b>${esc(d.c.nombre)}</b><div class="muted" style="font-size:12px">${d.nCajeros} cajero(s)</div></td>
+      <td class="num pos">${money(d.recibido)}<div class="muted" style="font-size:12px">${d.tIn.length} transf.</div></td>
+      <td class="num">${money(d.enviado)}<div class="muted" style="font-size:12px">${d.tOut.length} transf.</div></td>
+      <td class="num neg">${d.comision > 0 ? "−" + money(d.comision) : "—"}</td>
+      <td class="num">${d.retirado > 0 ? money(d.retirado) : "—"}<div class="muted" style="font-size:12px">${d.retiros.length ? d.retiros.length + " retiro(s)" : ""}</div></td>
+      <td class="num">${d.aps.length}<div class="muted" style="font-size:12px">${money(d.ingresado)}</div></td>
+      <td class="num ${d.profitAp >= 0 ? "pos" : "neg"}">${d.nRes ? money(d.profitAp) : "—"}</td>
+      <td class="num">${money(d.saldo)}</td>
+    </tr>`).join("");
+
+  // Detalle por cuenta (desplegable): últimas transferencias y retiros.
+  const detalle = datos.map((d) => {
+    const movs = [
+      ...d.tIn.map((t) => ({ f: t.creado_en, txt: `⬅️ de ${esc(t.origen_nombre || "—")}`, monto: num(t.monto), com: num(t.comision) })),
+      ...d.tOut.map((t) => ({ f: t.creado_en, txt: `➡️ a ${esc(t.destino_nombre || "—")}`, monto: -num(t.monto), com: esCuentaId(t.destino_id) ? 0 : num(t.comision) })),
+      ...d.retiros.map((m) => ({ f: m.creado_en, txt: `🏧 Retiro${m.nota ? " · " + esc(m.nota) : ""}`, monto: -num(m.monto), com: 0 })),
+    ].sort((a, b) => String(b.f || "").localeCompare(String(a.f || ""))).slice(0, 40);
+    const rows = movs.map((x) => {
+      const fh = fmtFechaHoraPartes(x.f);
+      return `<tr><td>${esc(fh.fecha)} <span class="muted" style="font-size:12px">${esc(fh.hora || "")}</span></td><td>${x.txt}</td>
+        <td class="num ${x.monto >= 0 ? "pos" : "neg"}">${money(x.monto)}</td><td class="num neg">${x.com > 0 ? "−" + money(x.com) : ""}</td></tr>`;
+    }).join("");
+    return `<details style="margin-top:8px"><summary><b>${esc(d.c.nombre)}</b> — últimos movimientos</summary>
+      <div class="tbl-wrap"><table><thead><tr><th>Fecha</th><th>Movimiento</th><th class="num">Monto</th><th class="num">Comisión</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="4" class="muted">Sin movimientos en el período.</td></tr>`}</tbody></table></div></details>`;
+  }).join("");
+
+  const periodoTxt = desde || hasta ? `Período: ${desde || "inicio"} → ${hasta || "hoy"}` : "Período: todo";
+  abrirInforme("👤 Reporte de cuentas", `
+    <p class="muted" style="margin:0 0 8px;font-size:12px">${periodoTxt} (usa el filtro de período de Reportes). Apuestas = las de los cajeros asociados a cada cuenta.</p>
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>Cuenta</th><th class="num">Recibido</th><th class="num">Enviado</th><th class="num">Comisiones</th><th class="num">Retiros</th><th class="num">Apuestas</th><th class="num">Profit apuestas</th><th class="num">Saldo</th></tr></thead>
+      <tbody>${filas || `<tr><td colspan="8" class="muted">No hay cuentas.</td></tr>`}</tbody>
+      <tfoot><tr><th>Total</th><th class="num">${money(tot("recibido"))}</th><th class="num">${money(tot("enviado"))}</th><th class="num neg">−${money(tot("comision"))}</th><th class="num">${money(tot("retirado"))}</th><th class="num">${money(tot("ingresado"))}</th><th class="num">${money(tot("profitAp"))}</th><th class="num">${money(tot("saldo"))}</th></tr></tfoot>
+    </table></div>
+    ${detalle}`, { ancho: true });
+}
+
+// ----- Últimos movimientos del PROFIT TOTAL ACTUAL: cada cosa que lo sumó o restó,
+// del más nuevo al más viejo, con el acumulado. (Todo el historial, sin filtros.)
+function abrirUltimosProfits() {
+  const ev = [];
+  const tsPartido = (p) => { const t = Date.parse(`${p.fecha || "1970-01-01"}T${(p.hora || "00:00").slice(0, 5)}`); return isNaN(t) ? 0 : t; };
+  const nombreCaj = (id) => { const c = state.cajeras.find((x) => x.id === id); return c ? c.nombre : "(cajero borrado)"; };
+  state.partidos.filter((p) => p.resultado_ganador).forEach((p) => {
+    const aps = apuestasDePartido(p.id);
+    const prof = aps.reduce((s, a) => { const k = calcApuesta(a); return s + (k.profit != null ? k.profit : 0); }, 0);
+    const bono = aps.reduce((s, a) => s + bonoDeApuesta(a), 0);
+    const ret = num(p.bono_retiro);
+    const total = prof + bono + ret;
+    if (!aps.length && !ret) return;
+    const det = [`cuotas ${money(prof)}`, bono ? `bono ${money(bono)}` : "", ret ? `${esBacara(p) ? "sobrante" : "bono retiro"} ${money(ret)}` : ""].filter(Boolean).join(" · ");
+    ev.push({ ts: tsPartido(p), icono: esBacara(p) ? "🎴" : "⚽", txt: `${esc(p.nombre)} · ganó ${esc(p.resultado_ganador)}`, det, monto: total });
+  });
+  state.movimientos.filter((m) => m.tipo === "Ganancia").forEach((m) =>
+    ev.push({ ts: Date.parse(m.creado_en) || 0, icono: "💰", txt: `Ganancia manual · ${esc(nombreCaj(m.cajera_id))}`, det: esc(m.nota || ""), monto: num(m.monto) }));
+  state.movimientos.filter((m) => num(m.propina) > 0).forEach((m) =>
+    ev.push({ ts: Date.parse(m.creado_en) || 0, icono: "💵", txt: `Propina retiro · ${esc(nombreCaj(m.cajera_id))}`, det: "", monto: -num(m.propina) }));
+  state.transferencias.forEach((t) => {
+    const ts = Date.parse(t.creado_en) || 0;
+    if (num(t.comision) > 0) ev.push({ ts, icono: "🔁", txt: `Comisión ${esc(t.origen_nombre || "—")} → ${esc(t.destino_nombre || "—")}`, det: `${num(t.comision_pct) || ""}% de ${money(num(t.monto))}`, monto: -num(t.comision) });
+    if (num(t.propina) > 0) ev.push({ ts, icono: "💵", txt: `Propina transf. ${esc(t.origen_nombre || "—")} → ${esc(t.destino_nombre || "—")}`, det: "", monto: -num(t.propina) });
+  });
+  state.retirosGanancia.forEach((r) =>
+    ev.push({ ts: Date.parse(r.creado_en) || 0, icono: "💸", txt: "Retiro de ganancia", det: esc(r.nota || ""), monto: -num(r.monto) }));
+
+  ev.sort((a, b) => b.ts - a.ts);
+  // Acumulado: el profit actual luego de cada evento (se reconstruye hacia atrás).
+  let acum = ev.reduce((s, e) => s + e.monto, 0);
+  const rows = ev.slice(0, 150).map((e) => {
+    const despues = acum; acum -= e.monto;
+    return `<tr>
+      <td style="white-space:nowrap">${esc(fechaHora(e.ts))}</td>
+      <td>${e.icono} ${e.txt}${e.det ? `<div class="muted" style="font-size:12px">${e.det}</div>` : ""}</td>
+      <td class="num ${e.monto >= 0 ? "pos" : "neg"}">${e.monto >= 0 ? "+" : ""}${money(e.monto)}</td>
+      <td class="num">${money(despues)}</td>
+    </tr>`;
+  }).join("");
+  abrirInforme("📈 Últimos movimientos del profit", `
+    <p class="muted" style="margin:0 0 8px;font-size:12px">Del más nuevo al más viejo (últimos 150). Incluye rondas/partidos resueltos (cuotas + bono + bono retiro/sobrante), ganancias manuales, comisiones, propinas y retiros de ganancia. <b>Sin filtros</b>: el acumulado es el Profit total actual de todo el historial. Los partidos/rondas se fechan por su fecha y hora.</p>
+    <div class="tbl-wrap"><table>
+      <thead><tr><th>Fecha</th><th>Concepto</th><th class="num">Suma / resta</th><th class="num">Profit acumulado</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="4" class="muted">Sin movimientos.</td></tr>`}</tbody>
+    </table></div>`, { ancho: true });
 }
 
 function bindReportes() {
@@ -2089,7 +2240,7 @@ function abrirModalBacara() {
           <div><label>Cuota Jugador</label><input type="text" inputmode="decimal" data-cuota="Jugador" value="${BACARA_CUOTAS.Jugador}" /></div>
           <div><label>Cuota Banca</label><input type="text" inputmode="decimal" data-cuota="Banca" value="${BACARA_CUOTAS.Banca}" /></div>
         </div>
-        <p class="muted" style="margin:0 0 8px;font-size:12px">Tocá el 🎁 de cada cajero para cambiar el bono: <b>20% → 30% → sin bono</b>.</p>
+        <p class="muted" style="margin:0 0 8px;font-size:12px">Tocá el 🎁 de cada cajero para cambiar el bono: <b>20% → 30% → 35% → sin bono</b>.</p>
         <div class="bacara-cols" id="bacara-cols"></div>
         <div id="b-resumen" class="muted" style="margin-top:12px"></div>
       </div>
@@ -2152,7 +2303,7 @@ function renderBacaraCols(dlg) {
       return `<div class="bacara-fila" data-i="${i}">
         <select data-bf="cajera"><option value="">— cajero —</option>${opts}</select>
         <input type="text" inputmode="decimal" data-bf="monto" value="${fila.monto}" placeholder="${BACARA_MONTO}" />
-        <button type="button" class="bacara-bono-tg ${conBono ? "on" : "off"}" data-bono-tg="${i}" title="Bono de este cajero (tocá: 20% → 30% → sin bono)">${bacaraBonoLabel(fila.bono)}</button>
+        <button type="button" class="bacara-bono-tg ${conBono ? "on" : "off"}" data-bono-tg="${i}" title="Bono de este cajero (tocá: 20% → 30% → 35% → sin bono)">${bacaraBonoLabel(fila.bono)}</button>
         <button type="button" class="btn-danger btn-sm" data-brm="${i}" title="Quitar">✕</button>
       </div>`;
     }).join("");
@@ -2176,7 +2327,7 @@ function renderBacaraCols(dlg) {
   });
   $$("[data-bono-tg]", cont).forEach((b) => b.addEventListener("click", () => {
     const fila = bacaraDraft.filas[+b.dataset.bonoTg];
-    fila.bono = bacaraBonoSiguiente(fila.bono); // 20% → 30% → sin bono → 20% …
+    fila.bono = bacaraBonoSiguiente(fila.bono); // 20% → 30% → 35% → sin bono → 20% …
     renderBacaraCols(dlg);
   }));
   $$("[data-brm]", cont).forEach((b) => b.addEventListener("click", () => {
@@ -2678,6 +2829,7 @@ function abrirCargar(cajeraFija) {
             <input type="checkbox" name="con_bono" checked style="width:auto" /> Cargar con bono
           </label>
         </div>
+        <div id="c-bono-chips" style="margin-top:8px"></div>
         <p class="muted" id="c-casino" style="margin:6px 0 0"></p>
         <div style="margin-top:12px"><label>Nota (opcional)</label><input name="nota" placeholder="Depósito" /></div>
         <div id="c-resumen" class="muted" style="margin-top:12px"></div>
@@ -2722,11 +2874,23 @@ function abrirCargar(cajeraFija) {
       `Se acredita: <b>${money(acreditado)}</b>${conBono && bono > 0 ? ` (incluye bono ${bono}%)` : ""} · Saldo resultante: <b>${money(saldoActual + acreditado)}</b>`;
   };
 
-  if (seleccionable) f.cajera_id.addEventListener("change", onCajera);
+  // Chips rápidos del listado de bonos (15/20/25/30/35…): tocan el campo Bono %.
+  const pintarChipsCarga = () => {
+    const wrap = $("#c-bono-chips", dlg);
+    wrap.innerHTML = bonoChipsHtml(f.con_bono.checked ? num(f.bono.value) : 0);
+    $$("[data-bono-chip]", wrap).forEach((btn) => btn.addEventListener("click", () => {
+      const pct = num(btn.dataset.bonoChip);
+      f.con_bono.checked = pct > 0;
+      f.bono.value = pct > 0 ? pct : "";
+      refrescar(); pintarChipsCarga();
+    }));
+  };
+  if (seleccionable) f.cajera_id.addEventListener("change", () => { onCajera(); pintarChipsCarga(); });
   f.monto.addEventListener("input", refrescar);
-  f.bono.addEventListener("input", refrescar);
-  f.con_bono.addEventListener("change", onCajera);
+  f.bono.addEventListener("input", () => { refrescar(); pintarChipsCarga(); });
+  f.con_bono.addEventListener("change", () => { onCajera(); pintarChipsCarga(); });
   onCajera();
+  pintarChipsCarga();
 
   f.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -3039,10 +3203,12 @@ function abrirTransferir(prefill) {
           <div><label id="t-lbl-o">Desde</label><select name="origen_id"></select></div>
           <div><label id="t-lbl-d">Hacia</label><select name="destino_id"></select></div>
         </div>
-        <label class="t-comision-chk" style="display:flex;align-items:center;gap:8px;margin-top:12px;cursor:pointer">
-          <input type="checkbox" name="con_comision" style="width:auto;margin:0" />
-          <span>Cobrar comisión (${cp}%)</span>
-        </label>
+        <div style="margin-top:12px"><label>Comisión</label>
+          <select name="com_pct">
+            <option value="0">Sin comisión</option>
+            ${[...new Set([2, cp].filter((x) => x > 0))].sort((a, b) => a - b).map((x) => `<option value="${x}">${x}%</option>`).join("")}
+          </select>
+        </div>
         <div id="t-bono-wrap" style="margin-top:12px"></div>
         <div style="margin-top:12px"><label>💵 Propina (opcional, no va a la cuenta; se resta del profit)</label><input type="text" inputmode="decimal" name="propina" placeholder="0" /></div>
         <div style="margin-top:12px"><label>Nota (opcional)</label><input name="nota" placeholder="Transferencia" /></div>
@@ -3104,8 +3270,10 @@ function abrirTransferir(prefill) {
     if (f.dir.value === "cuenta_a_cajero") { if (!v) f.monto.value = MONTO_CUENTA_CAJERO; }
     else if (v === MONTO_CUENTA_CAJERO) f.monto.value = "";
   };
-  const cobraComisionDe = () => !!f.con_comision.checked;
-  const resetComision = () => { const { origen, destino } = partes(); f.con_comision.checked = comisionDefault(origen, destino); };
+  // Selector de comisión: Sin / 2% / global (5%). Default: global en cajero → cuenta, sin en el resto.
+  const comPct = () => num(f.com_pct.value);
+  const cobraComisionDe = () => comPct() > 0;
+  const resetComision = () => { const { origen, destino } = partes(); f.com_pct.value = comisionDefault(origen, destino) ? String(cp) : "0"; };
 
   // Bono de depósito ELEGIDO del listado (solo cuando el dinero ENTRA a un cajero).
   const bonoEnCatalogo = (pct) => state.bonos.some((b) => num(b.porcentaje) === num(pct));
@@ -3129,7 +3297,7 @@ function abrirTransferir(prefill) {
     const { origen, destino } = partes();
     const monto = num(f.monto.value);
     const cobraComision = cobraComisionDe(origen, destino);
-    const comision = cobraComision ? monto * cp / 100 : 0;
+    const comision = cobraComision ? monto * comPct() / 100 : 0;
     // Bono de depósito: solo cuando el destino es un cajero (bono elegido del listado).
     const bpDest = (destino && !esCuenta(destino)) ? transfBonoPct : 0;
     const bonoDest = monto * bpDest / 100;
@@ -3141,7 +3309,7 @@ function abrirTransferir(prefill) {
     $("#t-resumen", dlg).innerHTML = `
       <div class="rt-row"><span>De <b>${esc(origen ? origen.nombre : "—")}</b></span><b class="neg">−${money(monto)}</b></div>
       ${cobraComision
-        ? `<div class="rt-row"><span>Comisión (${cp}%)</span><b class="neg">−${money(comision)}</b></div>`
+        ? `<div class="rt-row"><span>Comisión (${comPct()}%)</span><b class="neg">−${money(comision)}</b></div>`
         : `<div class="rt-row"><span>Comisión</span><b class="muted">sin comisión</b></div>`}
       ${bonoDest > 0 ? `<div class="rt-row"><span>Bono depósito (${bpDest}%)</span><b class="pos">+${money(bonoDest)}</b></div>` : ""}
       <div class="rt-row"><span>Recibe <b>${esc(destino ? destino.nombre : "—")}</b></span><b class="pos">+${money(neto)}</b></div>
@@ -3174,7 +3342,7 @@ function abrirTransferir(prefill) {
     if (!origen || !destino) { alert("Elegí origen y destino."); return; }
     const monto = num(f.monto.value);
     const cobraComision = cobraComisionDe(origen, destino);
-    const comision = cobraComision ? monto * cp / 100 : 0;
+    const comision = cobraComision ? monto * comPct() / 100 : 0;
     // Bono de depósito solo cuando entra a un cajero (bono elegido del listado).
     const bpDest = (destino && !esCuenta(destino)) ? transfBonoPct : 0;
     const bonoDest = monto * bpDest / 100;
@@ -3184,7 +3352,7 @@ function abrirTransferir(prefill) {
       origen_nombre: origen.nombre,
       destino_nombre: destino.nombre,
       monto,
-      comision_pct: cobraComision ? cp : 0,
+      comision_pct: cobraComision ? comPct() : 0,
       comision,
       bono_pct_destino: bpDest,
       bono_destino: bonoDest,
