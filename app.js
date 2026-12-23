@@ -875,6 +875,7 @@ function renderReporteResultados() {
   $("#rep-results").innerHTML = `
     <div class="toolbar" style="margin-bottom:14px">
       <button class="btn-ghost btn-sm" id="retirar-ganancia">💸 Retirar ganancia</button>
+      <button class="btn-ghost btn-sm" id="cargar-ganancia">💰 Cargar ganancia</button>
       <button class="btn-ghost btn-sm" id="ver-retiros">📜 Retiros (${state.retirosGanancia.length})</button>
       <button class="btn-ghost btn-sm" id="ver-transferencias">🔁 Transferencias a cuentas (${state.transferencias.filter((t) => { if (num(t.comision) > 0) return true; const c = state.cajeras.find((x) => x.id === t.destino_id); return c ? esCuenta(c) : false; }).length})</button>
       <button class="btn-ghost btn-sm" id="ver-propinas">💵 Propinas</button>
@@ -907,6 +908,8 @@ function renderReporteResultados() {
 
   // botones de retiro de ganancia (se recrean en cada render de resultados)
   $("#retirar-ganancia")?.addEventListener("click", () => abrirRetirarGanancia());
+  // Ganancia manual (suma al profit, no mueve saldo). Ej.: ajustes de profit.
+  $("#cargar-ganancia")?.addEventListener("click", () => abrirGanancia(null));
   $("#ver-retiros")?.addEventListener("click", () => abrirRetirosGanancia());
   $("#ver-transferencias")?.addEventListener("click", () => abrirTransferencias());
   $("#ver-propinas")?.addEventListener("click", () => abrirPropinas());
